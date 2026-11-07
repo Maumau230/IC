@@ -43,9 +43,13 @@ N_ITERACOES = 3           # Iteracoes por algoritmo
 EPOCAS_AVALIACAO = 2      # Epocas por avaliacao da funcao objetivo
 FRACAO_DADOS_OTIM = 0.20  # Sub de 850 imagens para busca rapida
 
-#Treino
+#Treino final (protocolo IGUAL para referencia, PSO e GWO)
 EPOCAS_TREINO_FINAL = 25
 PACIENCIA = 6
+
+# Seeds do treino final de cada configuracao (media +- desvio-padrao no teste).
+# [42] = 1 execucao (rapido). Recomendado, se houver tempo: [42, 7, 123]
+SEEDS_FINAL = [42]
 
 def listar_imagens(pasta):
     pasta = Path(pasta)
@@ -78,7 +82,8 @@ def criar_dataset(caminhos, rotulos, treino=False, fracao=1.0):
         ds = ds.shuffle(
             buffer_size=len(caminhos), seed=SEED, reshuffle_each_iteration=True
         )
-    ds = ds.map(carregar, num_parallel_calls=tf.data.AUTOTUNE, deterministic=not treino)
+    # deterministic=True: a ordem dos lotes nao depende do escalonamento das threads
+    ds = ds.map(carregar, num_parallel_calls=tf.data.AUTOTUNE, deterministic=True)
     return ds.batch(BATCH).prefetch(tf.data.AUTOTUNE)
 
 
@@ -130,23 +135,35 @@ def decodificar_hiperparametros(x):
 class FuncaoObjetivoEnxame:
     def __init__(self, n_classes, ds_tr_rapido, ds_val, pesos_classe, nome_algoritmo="Enxame"):
         self.n_classes = n_classes
-        self.ds_tr = ds_tr_rapido
+        self.ds_tr = ds_tr_rapido  # funcao que cria o dataset (novo a cada avaliacao)
         self.ds_val = ds_val
         self.pesos_classe = pesos_classe
         self.nome_algoritmo = nome_algoritmo
         self.historico_avaliacoes = []
-        self.n_avaliacoes = 0
+        self.n_avaliacoes = 0  # treinos reais (configuracoes novas)
+        self.n_chamadas = 0    # chamadas feitas pela SwarmPackagePy (inclui repeticoes)
+        # A SwarmPackagePy reavalia solucoes ja avaliadas (PSO: function(Pbest) e
+        # function(Gbest) por iteracao; GWO: alpha, Gbest e mais n no fim).
+        # A cache evita retreinar a mesma configuracao: elimina ruido nessas
+        # comparacoes e garante o MESMO numero de treinos reais nos dois algoritmos.
+        self.cache = {}
 
     def __call__(self, x):
         lr, dropout, neuronios = decodificar_hiperparametros(x)
+        self.n_chamadas += 1
+        chave = (round(float(x[0]), 4), round(dropout, 4), neuronios)
+        if chave in self.cache:
+            return self.cache[chave]
         self.n_avaliacoes += 1
 
         t0 = time.time()
         tf.keras.backend.clear_session()
+        estado_np = np.random.get_state()  # guardar o gerador usado pelo enxame
+        keras.utils.set_random_seed(SEED)  # mesma config -> mesmo resultado
         modelo = construir_cnn(self.n_classes, lr, dropout, neuronios)
 
         hist = modelo.fit(
-            self.ds_tr,
+            self.ds_tr(),  # dataset novo -> mesma ordem de baralhamento em todas as avaliacoes
             validation_data=self.ds_val,
             epochs=EPOCAS_AVALIACAO,
             class_weight=self.pesos_classe,
@@ -155,6 +172,8 @@ class FuncaoObjetivoEnxame:
 
         val_loss = float(min(hist.history["val_loss"]))
         tempo = time.time() - t0
+        np.random.set_state(estado_np)  # repor: o enxame continua a sua sequencia aleatoria
+        self.cache[chave] = val_loss
 
         self.historico_avaliacoes.append(
             {
@@ -163,6 +182,7 @@ class FuncaoObjetivoEnxame:
                 "lr": lr,
                 "dropout": dropout,
                 "neuronios": neuronios,
+                "parametros": modelo.count_params(),
                 "val_loss": val_loss,
                 "tempo_seg": round(tempo, 1),
             }
@@ -250,13 +270,96 @@ def guardar_grafico_convergencia(historico_pso, historico_gwo, pasta_convergenci
     ax.plot(range(1, len(melhor_pso) + 1), melhor_pso, label="PSO (Particle Swarm Optimization)", marker="o")
     ax.plot(range(1, len(melhor_gwo) + 1), melhor_gwo, label="GWO (Grey Wolf Optimizer)", marker="s")
     ax.set_title("Convergencia da Otimizacao por Enxame (Meta II)")
-    ax.set_xlabel("Avaliacoes da Funcao Objetivo")
+    ax.set_xlabel("Treinos reais da funcao objetivo (configuracoes distintas)")
     ax.set_ylabel("Melhor val_loss acumulada")
     ax.grid(True, linestyle="--", alpha=0.5)
     ax.legend()
     plt.tight_layout()
     plt.savefig(pasta_convergencia / "Convergencia_PSO_vs_GWO.png", dpi=150)
     plt.close()
+
+
+def treino_final(nome, n_classes, lr, dropout, neuronios, ds_tr, ds_val, ds_te, y_te, classes, pesos_classe):
+    """Treino final com o MESMO protocolo para todos os modelos (referencia, PSO, GWO).
+    Repete para cada seed de SEEDS_FINAL; graficos/modelo guardados da 1.a seed."""
+    por_seed = []
+    pred_1 = None
+    for i, s in enumerate(SEEDS_FINAL):
+        print(f"\n[{nome}] Treino final (seed={s}) lr={lr:.6f}, dropout={dropout:.2f}, dense={neuronios}")
+        tf.keras.backend.clear_session()
+        keras.utils.set_random_seed(s)
+        t0 = time.time()
+        modelo = construir_cnn(n_classes, lr, dropout, neuronios, nome=nome)
+        hist = modelo.fit(
+            ds_tr,
+            validation_data=ds_val,
+            epochs=EPOCAS_TREINO_FINAL,
+            class_weight=pesos_classe,
+            callbacks=[keras.callbacks.EarlyStopping(monitor="val_loss", patience=PACIENCIA, restore_best_weights=True)],
+            verbose=2,
+        )
+        tempo = time.time() - t0
+        metricas, _, pred = avaliar_modelo(modelo, ds_te, y_te, classes)
+        print(f"[{nome}] seed={s} -> {metricas}")
+        por_seed.append(
+            {
+                "modelo": nome,
+                "seed": s,
+                "parametros": modelo.count_params(),
+                "epocas": len(hist.history["loss"]),
+                "tempo_treino_seg": round(tempo, 1),
+                **metricas,
+            }
+        )
+        if i == 0:
+            pred_1 = pred
+            guardar_curvas(hist, nome, PASTA_CURVAS)
+            guardar_matrizes(nome, y_te, pred, classes, PASTA_MATRIZES)
+            modelo.save(PASTA_MODELOS / f"{nome}.keras")
+
+    df = pd.DataFrame(por_seed)
+    resumo = {
+        "parametros": int(df["parametros"].iloc[0]),
+        "epocas": float(df["epocas"].mean()),
+        "tempo_treino_seg": round(float(df["tempo_treino_seg"].mean()), 1),
+    }
+    for c in ["accuracy", "precision_macro", "recall_macro", "especificidade_macro", "f1_macro", "auc_macro_ovr"]:
+        resumo[c] = float(df[c].mean())
+    resumo["accuracy_std"] = float(df["accuracy"].std(ddof=0))
+    resumo["f1_macro_std"] = float(df["f1_macro"].std(ddof=0))
+    return resumo, por_seed, pred_1
+
+
+def otimizar(nome_alg, algoritmo, n_classes, ds_tr_rapido, ds_val, pesos_classe):
+    """Corre um algoritmo da SwarmPackagePy nas mesmas condicoes (mesma populacao inicial)."""
+    print("\n" + "=" * 60)
+    print(f" OTIMIZACAO COM {nome_alg} ({N_PARTICULAS} agentes, {N_ITERACOES} iteracoes)")
+    print("=" * 60)
+    func = FuncaoObjetivoEnxame(n_classes, ds_tr_rapido, ds_val, pesos_classe, nome_algoritmo=nome_alg)
+
+    # Mesmo estado do gerador -> PSO e GWO partem exatamente da mesma populacao inicial
+    np.random.seed(SEED)
+    t0 = time.time()
+    otimizador = algoritmo(
+        n=N_PARTICULAS,
+        function=func,
+        lb=LIMITES_INFERIORES,
+        ub=LIMITES_SUPERIORES,
+        dimension=3,
+        iteration=N_ITERACOES,
+    )
+    tempo = time.time() - t0
+
+    melhor_x = otimizador.get_Gbest()
+    melhor = decodificar_hiperparametros(melhor_x)
+    melhor_val_loss = func(melhor_x)  # vem da cache (nao treina de novo)
+    print(
+        f"\n[{nome_alg} Concluido] Melhor solucao: lr={melhor[0]:.6f}, dropout={melhor[1]:.2f}, "
+        f"dense={melhor[2]} | val_loss={melhor_val_loss:.4f} | treinos reais={func.n_avaliacoes}, "
+        f"chamadas={func.n_chamadas} | {tempo/60:.1f} min"
+    )
+    return func, melhor, melhor_val_loss, tempo
+
 
 def main():
     for pasta in [PASTA_SAIDA, PASTA_CURVAS, PASTA_MATRIZES, PASTA_RELATORIOS, PASTA_MODELOS, PASTA_CONVERGENCIA]:
@@ -275,171 +378,101 @@ def main():
 
     # Datasets
     ds_treino_completo = criar_dataset(x_tr, y_tr, treino=True)
-    ds_treino_rapido = criar_dataset(x_tr, y_tr, treino=True, fracao=FRACAO_DADOS_OTIM)
+    ds_treino_rapido = lambda: criar_dataset(x_tr, y_tr, treino=True, fracao=FRACAO_DADOS_OTIM)
     ds_val = criar_dataset(x_val, y_val, treino=False)
     ds_teste = criar_dataset(x_te, y_te, treino=False)
 
     resultados_comparativos = []
+    resultados_por_seed = []
+    previsoes = {}
 
     print("\n" + "=" * 60)
-    print(" 1. CARREGAMENTO E AVALIACAO DO MODELO DE REFERENCIA (META I)")
+    print(" 1. MODELO DE REFERENCIA (CNN_B_cw da Meta I, antes da otimizacao)")
     print("=" * 60)
 
-    if PASTA_REF_META1.exists():
-        print(f"A carregar pesos do modelo de referencia da Meta I: {PASTA_REF_META1}")
-        modelo_base = keras.models.load_model(PASTA_REF_META1)
-        tempo_base = 0.0
-    else:
-        print("Modelo gravado nao encontrado, a treinar referencia...")
-        t0 = time.time()
-        modelo_base = construir_cnn(n_classes, lr=5e-4, dropout=0.4, neuronios_dense=128, nome="CNN_Referencia")
-        hist_base = modelo_base.fit(
-            ds_treino_completo,
-            validation_data=ds_val,
-            epochs=15,
-            class_weight=pesos_classe,
-            callbacks=[keras.callbacks.EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True)],
-            verbose=1,
-        )
-        tempo_base = time.time() - t0
-        guardar_curvas(hist_base, "CNN_Referencia", PASTA_CURVAS)
-
-    metricas_base, cm_base, pred_base = avaliar_modelo(modelo_base, ds_teste, y_te, classes)
-    print("Metricas da Referencia no Teste:", metricas_base)
-    guardar_matrizes("CNN_Referencia", y_te, pred_base, classes, PASTA_MATRIZES)
-
+    # Referencia retreinada com o MESMO protocolo dos modelos otimizados (comparacao justa)
+    LR_REF, DP_REF, NEU_REF = 5e-4, 0.40, 128
+    resumo, por_seed, pred = treino_final(
+        "CNN_Referencia", n_classes, LR_REF, DP_REF, NEU_REF,
+        ds_treino_completo, ds_val, ds_teste, y_te, classes, pesos_classe,
+    )
+    resultados_por_seed += por_seed
+    previsoes["Referencia"] = pred
     resultados_comparativos.append(
         {
-            "modelo": "CNN_Referencia (Meta I)",
+            "modelo": "CNN_Referencia",
             "algoritmo": "Nenhum (Baseline)",
-            "lr": 5e-4,
-            "dropout": 0.40,
-            "neuronios_dense": 128,
-            "tempo_treino_seg": round(tempo_base, 1),
+            "lr": LR_REF,
+            "dropout": DP_REF,
+            "neuronios_dense": NEU_REF,
+            "melhor_val_loss_otim": np.nan,
+            "treinos_otimizacao": 0,
+            "chamadas_funcao_objetivo": 0,
             "tempo_otimizacao_seg": 0.0,
-            **metricas_base,
+            **resumo,
         }
     )
 
-    # Particle Swarm
-    print("\n" + "=" * 60)
-    print(f" 2. OTIMIZACAO COM PSO ({N_PARTICULAS} particulas, {N_ITERACOES} iteracoes)")
-    print("=" * 60)
-    func_pso = FuncaoObjetivoEnxame(n_classes, ds_treino_rapido, ds_val, pesos_classe, nome_algoritmo="PSO")
+    # Informativo: modelo original gravado na Meta I (treinado com 40 epocas / paciencia 8)
+    if PASTA_REF_META1.exists():
+        print(f"\nA avaliar tambem o modelo gravado da Meta I: {PASTA_REF_META1}")
+        modelo_m1 = keras.models.load_model(PASTA_REF_META1)
+        metricas_m1, _, _ = avaliar_modelo(modelo_m1, ds_teste, y_te, classes)
+        resultados_comparativos.append(
+            {
+                "modelo": "CNN_B_cw (Meta I gravado, 40 ep.)",
+                "algoritmo": "Nenhum (informativo)",
+                "lr": LR_REF,
+                "dropout": DP_REF,
+                "neuronios_dense": NEU_REF,
+                "parametros": modelo_m1.count_params(),
+                **metricas_m1,
+            }
+        )
 
-    t_otim_pso_inicio = time.time()
-    otimizador_pso = pso(
-        n=N_PARTICULAS,
-        function=func_pso,
-        lb=LIMITES_INFERIORES,
-        ub=LIMITES_SUPERIORES,
-        dimension=3,
-        iteration=N_ITERACOES,
-    )
-    tempo_otim_pso = time.time() - t_otim_pso_inicio
+    historicos = {}
+    for nome_alg, algoritmo in [("PSO", pso), ("GWO", gwo)]:
+        func, (lr, dp, neu), melhor_val_loss, tempo_otim = otimizar(
+            nome_alg, algoritmo, n_classes, ds_treino_rapido, ds_val, pesos_classe
+        )
+        historicos[nome_alg] = func.historico_avaliacoes
 
-    melhor_x_pso = otimizador_pso.get_Gbest()
-    melhor_lr_pso, melhor_dp_pso, melhor_neu_pso = decodificar_hiperparametros(melhor_x_pso)
-    print(f"\n[PSO Concluido] Melhor solucao: lr={melhor_lr_pso:.6f}, dropout={melhor_dp_pso:.2f}, dense={melhor_neu_pso} (demorou {tempo_otim_pso/60:.1f} min)")
-
-    # Treino PSO
-    print("\n[PSO] A treinar modelo final com hiper-parametros otimizados...")
-    t_treino_pso = time.time()
-    tf.keras.backend.clear_session()
-    modelo_pso = construir_cnn(n_classes, melhor_lr_pso, melhor_dp_pso, melhor_neu_pso, nome="CNN_Otimizada_PSO")
-    hist_pso = modelo_pso.fit(
-        ds_treino_completo,
-        validation_data=ds_val,
-        epochs=EPOCAS_TREINO_FINAL,
-        class_weight=pesos_classe,
-        callbacks=[keras.callbacks.EarlyStopping(monitor="val_loss", patience=PACIENCIA, restore_best_weights=True)],
-        verbose=1,
-    )
-    tempo_treino_pso_total = time.time() - t_treino_pso
-    metricas_pso, cm_pso, pred_pso = avaliar_modelo(modelo_pso, ds_teste, y_te, classes)
-
-    guardar_curvas(hist_pso, "CNN_Otimizada_PSO", PASTA_CURVAS)
-    guardar_matrizes("CNN_Otimizada_PSO", y_te, pred_pso, classes, PASTA_MATRIZES)
-    modelo_pso.save(PASTA_MODELOS / "CNN_Otimizada_PSO.keras")
-
-    resultados_comparativos.append(
-        {
-            "modelo": "CNN_Otimizada_PSO",
-            "algoritmo": "PSO",
-            "lr": round(melhor_lr_pso, 6),
-            "dropout": round(melhor_dp_pso, 3),
-            "neuronios_dense": melhor_neu_pso,
-            "tempo_treino_seg": round(tempo_treino_pso_total, 1),
-            "tempo_otimizacao_seg": round(tempo_otim_pso, 1),
-            **metricas_pso,
-        }
-    )
-
-    # Grey Wolf
-    print("\n" + "=" * 60)
-    print(f" 3. OTIMIZACAO COM GWO ({N_PARTICULAS} lobos, {N_ITERACOES} iteracoes)")
-    print("=" * 60)
-    func_gwo = FuncaoObjetivoEnxame(n_classes, ds_treino_rapido, ds_val, pesos_classe, nome_algoritmo="GWO")
-
-    t_otim_gwo_inicio = time.time()
-    otimizador_gwo = gwo(
-        n=N_PARTICULAS,
-        function=func_gwo,
-        lb=LIMITES_INFERIORES,
-        ub=LIMITES_SUPERIORES,
-        dimension=3,
-        iteration=N_ITERACOES,
-    )
-    tempo_otim_gwo = time.time() - t_otim_gwo_inicio
-
-    melhor_x_gwo = otimizador_gwo.get_Gbest()
-    melhor_lr_gwo, melhor_dp_gwo, melhor_neu_gwo = decodificar_hiperparametros(melhor_x_gwo)
-    print(f"\n[GWO Concluido] Melhor solucao: lr={melhor_lr_gwo:.6f}, dropout={melhor_dp_gwo:.2f}, dense={melhor_neu_gwo} (demorou {tempo_otim_gwo/60:.1f} min)")
-
-    # Treino Grey
-    print("\n[GWO] A treinar modelo final com hiper-parametros otimizados...")
-    t_treino_gwo = time.time()
-    tf.keras.backend.clear_session()
-    modelo_gwo = construir_cnn(n_classes, melhor_lr_gwo, melhor_dp_gwo, melhor_neu_gwo, nome="CNN_Otimizada_GWO")
-    hist_gwo = modelo_gwo.fit(
-        ds_treino_completo,
-        validation_data=ds_val,
-        epochs=EPOCAS_TREINO_FINAL,
-        class_weight=pesos_classe,
-        callbacks=[keras.callbacks.EarlyStopping(monitor="val_loss", patience=PACIENCIA, restore_best_weights=True)],
-        verbose=1,
-    )
-    tempo_treino_gwo_total = time.time() - t_treino_gwo
-    metricas_gwo, cm_gwo, pred_gwo = avaliar_modelo(modelo_gwo, ds_teste, y_te, classes)
-
-    guardar_curvas(hist_gwo, "CNN_Otimizada_GWO", PASTA_CURVAS)
-    guardar_matrizes("CNN_Otimizada_GWO", y_te, pred_gwo, classes, PASTA_MATRIZES)
-    modelo_gwo.save(PASTA_MODELOS / "CNN_Otimizada_GWO.keras")
-
-    resultados_comparativos.append(
-        {
-            "modelo": "CNN_Otimizada_GWO",
-            "algoritmo": "GWO",
-            "lr": round(melhor_lr_gwo, 6),
-            "dropout": round(melhor_dp_gwo, 3),
-            "neuronios_dense": melhor_neu_gwo,
-            "tempo_treino_seg": round(tempo_treino_gwo_total, 1),
-            "tempo_otimizacao_seg": round(tempo_otim_gwo, 1),
-            **metricas_gwo,
-        }
-    )
+        nome_modelo = f"CNN_Otimizada_{nome_alg}"
+        resumo, por_seed, pred = treino_final(
+            nome_modelo, n_classes, lr, dp, neu,
+            ds_treino_completo, ds_val, ds_teste, y_te, classes, pesos_classe,
+        )
+        resultados_por_seed += por_seed
+        previsoes[nome_alg] = pred
+        resultados_comparativos.append(
+            {
+                "modelo": nome_modelo,
+                "algoritmo": nome_alg,
+                "lr": round(lr, 6),
+                "dropout": round(dp, 3),
+                "neuronios_dense": neu,
+                "melhor_val_loss_otim": melhor_val_loss,
+                "treinos_otimizacao": func.n_avaliacoes,
+                "chamadas_funcao_objetivo": func.n_chamadas,
+                "tempo_otimizacao_seg": round(tempo_otim, 1),
+                **resumo,
+            }
+        )
+        # guardar logo (nao perder resultados se o script for interrompido)
+        pd.DataFrame(func.historico_avaliacoes).round(6).to_csv(
+            PASTA_RELATORIOS / f"Historico_Avaliacoes_{nome_alg}.csv", index=False
+        )
+        pd.DataFrame(resultados_comparativos).round(4).to_csv(
+            PASTA_RELATORIOS / "Resultados_Comparativos_Meta2.csv", index=False
+        )
 
     # Results
-    guardar_grafico_convergencia(func_pso.historico_avaliacoes, func_gwo.historico_avaliacoes, PASTA_CONVERGENCIA)
+    guardar_grafico_convergencia(historicos["PSO"], historicos["GWO"], PASTA_CONVERGENCIA)
 
     df_res = pd.DataFrame(resultados_comparativos).round(4)
     df_res.to_csv(PASTA_RELATORIOS / "Resultados_Comparativos_Meta2.csv", index=False)
-
-    pd.DataFrame(func_pso.historico_avaliacoes).round(4).to_csv(
-        PASTA_RELATORIOS / "Historico_Avaliacoes_PSO.csv", index=False
-    )
-    pd.DataFrame(func_gwo.historico_avaliacoes).round(4).to_csv(
-        PASTA_RELATORIOS / "Historico_Avaliacoes_GWO.csv", index=False
+    pd.DataFrame(resultados_por_seed).round(4).to_csv(
+        PASTA_RELATORIOS / "Resultados_Por_Seed_Meta2.csv", index=False
     )
 
     print("\n" + "=" * 60)
@@ -447,8 +480,8 @@ def main():
     print("=" * 60)
     print(df_res.to_string(index=False))
 
-    # Relatorios 
-    for nome_m, pred_m in [("Referencia", pred_base), ("PSO", pred_pso), ("GWO", pred_gwo)]:
+    # Relatorios
+    for nome_m, pred_m in previsoes.items():
         rep = classification_report(y_te, pred_m, target_names=classes, digits=3, zero_division=0)
         (PASTA_RELATORIOS / f"Relatorio_Classificacao_{nome_m}.txt").write_text(rep, encoding="utf-8")
 
