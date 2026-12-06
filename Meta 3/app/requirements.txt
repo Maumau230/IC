@@ -1,0 +1,6 @@
+streamlit>=1.50
+# IMPORTANTE: usa a MESMA versao de TensorFlow com que treinaste o modelo (no teu PC: pip show tensorflow)
+tensorflow-cpu==2.21.0
+numpy
+pandas
+pillow

@@ -1,0 +1,60 @@
+{
+  "model_name": "cnn",
+  "accuracy": 0.7158119658119658,
+  "recall_macro": 0.7059297038159384,
+  "specificity_macro": 0.9293451736684517,
+  "f1_macro": 0.6775231332149755,
+  "auc_roc_ovr_macro": 0.929986282312132,
+  "n_test_samples": 1404,
+  "per_class_specificity": {
+    "Broken Road Sign Issues": 0.960352422907489,
+    "Damaged Road issues": 0.906441717791411,
+    "Littering Garbage on Public Places Issues": 0.9235936188077246,
+    "Pothole Issues": 0.9190687361419069,
+    "Vandalism Issues": 0.9372693726937269
+  },
+  "confusion_matrix": [
+    [
+      206,
+      5,
+      14,
+      0,
+      44
+    ],
+    [
+      0,
+      54,
+      6,
+      40,
+      0
+    ],
+    [
+      2,
+      2,
+      197,
+      5,
+      7
+    ],
+    [
+      2,
+      106,
+      12,
+      365,
+      17
+    ],
+    [
+      41,
+      9,
+      59,
+      28,
+      183
+    ]
+  ],
+  "class_names": [
+    "Broken Road Sign Issues",
+    "Damaged Road issues",
+    "Littering Garbage on Public Places Issues",
+    "Pothole Issues",
+    "Vandalism Issues"
+  ]
+}

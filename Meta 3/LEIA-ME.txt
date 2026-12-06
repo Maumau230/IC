@@ -1,0 +1,61 @@
+ROADSAFE - META 3 (IC 26-27) - PACOTE PARA PARTILHAR
+=====================================================
+
+CONTEUDO
+  RoadSafe_Meta3.py     script completo (treino, otimizacao PSO/GWO/Random/Grid, avaliacao, Excel)
+  app\                  aplicacao web Streamlit (app.py, inferencia.py, requirements.txt, README.md)
+  app\modelo\           modelo treinado (roadsafe_model.keras + classes.json) - JA INCLUIDO
+  resultados\           Resultados_Meta3.xlsx e Graficos\*.png da execucao real
+
+REQUISITOS: Windows com Python 3.12 (64 bits). Fazer tudo FORA da pasta OneDrive (ex.: C:\IC).
+
+A) SO PARA ABRIR A APP (o mais provavel)
+  1. Extrair o zip para C:\IC  (botao direito > Extrair tudo).
+  2. Abrir o PowerShell e correr, uma linha de cada vez:
+       cd C:\IC\RoadSafe_Meta3
+       python -m venv venv
+       .\venv\Scripts\Activate.ps1
+       python -m pip install --upgrade pip
+       python -m pip install -r app\requirements.txt
+       cd app
+       streamlit run app.py
+     (se o Activate.ps1 for bloqueado:  Set-ExecutionPolicy -Scope Process Bypass  e repetir)
+  3. O browser abre em http://localhost:8501. Carregar fotografias ou usar a camara.
+  NOTA: o requirements.txt fixa tensorflow-cpu==2.21.0. Se der erro de versao, instalar a mesma
+  versao com que o modelo foi treinado (Keras 3.15.1, TensorFlow 2.21) ou "tensorflow-cpu" sem versao.
+
+B) SE QUISER REPETIR O TREINO (opcional, ~40 min)
+  Precisa do dataset ja dividido: roadsafe\data\splits\{train,val,test}\<classe>\*.jpg
+  Dentro do venv:
+       python -m pip install tensorflow-cpu==2.21.0 numpy pandas pillow matplotlib scikit-learn openpyxl seaborn scipy
+       python -m pip install setuptools wheel
+       python -m pip install --no-build-isolation SwarmPackagePy
+       python RoadSafe_Meta3.py --splits-dir "caminho\para\roadsafe\data\splits"
+  Gera Resultados_Meta3\ (Excel, graficos) e a pasta modelo\. Opcao --help lista os parametros.
+  (Se faltar algum pacote, o erro "No module named X" diz qual instalar com python -m pip install X.)
+
+RESULTADOS PRINCIPAIS (split SEM fuga de dados, teste 1404 imagens): accuracy 0.937, F1-macro 0.903, AUC 0.987.
+(O treino antigo, com versoes da mesma foto repartidas por treino/teste, dava F1 0.965 - inflacionado; foi descartado.)
+O modelo em app\modelo e os ficheiros em resultados\ sao do split agrupado (secao C).
+
+C) SPLIT SEM FUGA (NOVO - recomendado para o relatorio final)
+  O dataset vem do Roboflow: cada foto original tem varias versoes (nome.rf.<hash>.jpg). O split antigo
+  repartiu essas versoes por treino/val/teste (fuga de dados). Para refazer SEM fuga:
+       python RoadSafe_Meta3.py --splits-dir "caminho\roadsafe\data\splits" --split-agrupado --exportar-split "C:\IC\split_limpo" --out Resultados_Meta3_agrupado --modelo-dir modelo_agrupado
+  - Junta train/val/test e volta a dividir 70/15/15 agrupando por foto original.
+  - Copia o split novo para C:\IC\split_limpo\{train,val,test}\<classe>  (usar tambem para treinar a CNN da Meta 1).
+  - Guarda Relatorios\split_usado.csv com a atribuicao de cada imagem.
+
+D) RETOMAR SE O TREINO FOR INTERROMPIDO (novo)
+  Cada treino da otimizacao e gravado em <out>\Cache\opt_<metodo>.json. Se o script for interrompido
+  (PC suspenso, janela fechada), basta voltar a correr EXATAMENTE o mesmo comando: as configuracoes ja
+  treinadas aparecem como "(retomado)" e nao sao retreinadas. So retoma execucoes iniciadas com esta versao.
+
+E) CNN e MLP da Meta 1 no MESMO split sem fuga
+  resultados\CNN_MLP_Meta1_split_limpo\  (cnn_metrics.json, mlp_metrics.json, matrizes, historicos)
+  Teste sem fuga (1404 imagens): CNN F1 0.678 (acc 0.716); MLP F1 0.526 (acc 0.566);
+  MobileNetV2 + topo otimizado F1 0.903 (acc 0.937).
+  Como reproduzir (venv ativo):
+       mkdir C:\IC\roadsafe_limpo\data ; copiar a pasta src do projeto roadsafe para C:\IC\roadsafe_limpo\src
+       copiar class_names.json para C:\IC\split_limpo\ ; criar junction data\splits -> C:\IC\split_limpo
+       cd C:\IC\roadsafe_limpo ; python src\train.py --model both

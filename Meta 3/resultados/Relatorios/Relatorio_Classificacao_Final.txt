@@ -1,0 +1,11 @@
+                                           precision    recall  f1-score   support
+
+                  Broken Road Sign Issues      0.981     0.985     0.983       269
+                      Damaged Road issues      0.779     0.600     0.678       100
+Littering Garbage on Public Places Issues      0.951     0.995     0.972       213
+                           Pothole Issues      0.926     0.942     0.934       502
+                         Vandalism Issues      0.944     0.953     0.949       320
+
+                                 accuracy                          0.937      1404
+                                macro avg      0.916     0.895     0.903      1404
+                             weighted avg      0.934     0.937     0.934      1404

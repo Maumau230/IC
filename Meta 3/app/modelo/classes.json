@@ -1,0 +1,44 @@
+{
+  "classes": [
+    "Broken Road Sign Issues",
+    "Damaged Road issues",
+    "Littering Garbage on Public Places Issues",
+    "Pothole Issues",
+    "Vandalism Issues"
+  ],
+  "classes_curtas": [
+    "Broken Road Sign",
+    "Damaged Road",
+    "Littering Garbage on Public Places",
+    "Pothole",
+    "Vandalism"
+  ],
+  "img_size": 224,
+  "backbone": "MobileNetV2",
+  "pesos_base": "imagenet",
+  "balanceamento": "oversample",
+  "hiperparametros_topo": {
+    "lr": 0.00039810717055349735,
+    "dropout": 0.1,
+    "unidades": 512,
+    "batch": 32,
+    "l2": 3.162277660168379e-06,
+    "ativacao": "swish"
+  },
+  "fracao_treino_final": 1.0,
+  "semente_final": 42,
+  "fine_tuning": {
+    "aplicado": false,
+    "val_antes": null,
+    "val_depois": null
+  },
+  "entrada_modelo": "imagem RGB 0-255, redimensionada com tf.image.resize para (img_size, img_size); o pre-processamento esta DENTRO do modelo",
+  "metricas_teste": {
+    "accuracy": 0.9366,
+    "precision_macro": 0.9163,
+    "recall_macro": 0.8952,
+    "especificidade_macro": 0.9829,
+    "f1_macro": 0.9033,
+    "auc_macro_ovr": 0.9867
+  }
+}
