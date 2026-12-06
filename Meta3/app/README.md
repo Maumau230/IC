@@ -3,7 +3,9 @@
 Aplicação web (Streamlit) que classifica fotografias de anomalias em estradas com um modelo de
 **transfer learning** (base pré-treinada em ImageNet + camadas de topo otimizadas).
 
-**Link da aplicação:** `COLOCAR_AQUI_O_LINK_PUBLICO`
+**Link da aplicação:** https://roadsafe-ic-meta3.streamlit.app/
+
+**Repositório GitHub:** https://github.com/Maumau230/IC/tree/main/Meta3/app
 
 ## Utilização
 1. Separador **Carregar imagens**: escolhe uma ou várias imagens JPG/PNG.
